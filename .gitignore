@@ -1,2 +1,5 @@
 ./node_modules
 .env    
+desktop/recibidos/
+*.bin
+prueba.txt
