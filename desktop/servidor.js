@@ -44,8 +44,7 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
-    if (msg.type === 'offer') handleOffer(ws, msg);
-    else if (msg.type === 'done') handleDone(ws);
+if (msg.type === 'offer') handleOffer(ws, msg).catch((e) => console.log(`⚠️ ${e.message}`));    else if (msg.type === 'done') handleDone(ws);
     else console.log(`📩 Mensaje desconocido: ${msg.type}`);
   });
 
@@ -60,8 +59,26 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-function handleOffer(ws, msg) {
-  const name = path.basename(String(msg.name || ''));
+// Devuelve un nombre libre: foto.jpg -> foto (1).jpg -> foto (2).jpg
+function uniqueName(name) {
+  const ext = path.extname(name);
+  const base = path.basename(name, ext);
+  let candidate = name;
+  let i = 1;
+  while (fs.existsSync(path.join(DEST_DIR, candidate))) {
+    candidate = `${base} (${i})${ext}`;
+    i++;
+  }
+  return candidate;
+}
+
+// Pregunta por terminal y devuelve una promesa (para poder usar await)
+function ask(question) {
+  return new Promise((resolve) => rl.question(question, resolve));
+}
+
+async function handleOffer(ws, msg) {
+  let name = path.basename(String(msg.name || ''));
   const size = Number(msg.size);
 
   if (!name || !Number.isFinite(size) || size < 0) {
@@ -72,14 +89,37 @@ function handleOffer(ws, msg) {
   const mb = (size / 1024 / 1024).toFixed(2);
   console.log(`📦 Oferta: "${name}" (${mb} MB)`);
 
-  rl.question('¿Aceptas? (s/n): ', (answer) => {
-    const accepted = answer.trim().toLowerCase() === 's';
-    if (accepted) {
-      startReceiving(ws, name, size); // NUEVO: preparar el archivo destino
+  const answer = await ask('¿Aceptas? (s/n): ');
+  if (answer.trim().toLowerCase() !== 's') {
+    ws.send(JSON.stringify({ type: 'reject', reason: 'rechazado por el usuario' }));
+    console.log('❌ Rechazado');
+    return;
+  }
+
+  // NUEVO: ¿ya existe un archivo con ese nombre?
+  if (fs.existsSync(path.join(DEST_DIR, name))) {
+    const choice = (
+      await ask(`⚠️ "${name}" ya existe. [R]eemplazar, [M]antener ambos u [O]mitir: `)
+    )
+      .trim()
+      .toLowerCase();
+
+    if (choice === 'o') {
+      ws.send(JSON.stringify({ type: 'reject', reason: 'el archivo ya existe y se omitió' }));
+      console.log('⏭️ Omitido');
+      return;
     }
-    ws.send(JSON.stringify({ type: accepted ? 'accept' : 'reject' }));
-    console.log(accepted ? '✅ Aceptado, esperando datos...' : '❌ Rechazado');
-  });
+    if (choice === 'm') {
+      name = uniqueName(name);
+      console.log(`📝 Se guardará como "${name}"`);
+    } else {
+      console.log('♻️ Se reemplazará el archivo existente');
+    }
+  }
+
+  startReceiving(ws, name, size);
+  ws.send(JSON.stringify({ type: 'accept' }));
+  console.log('✅ Aceptado, esperando datos...');
 }
 
 // NUEVO: abre un stream de escritura y guarda el estado
